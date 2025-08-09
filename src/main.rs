@@ -1,12 +1,13 @@
 // Manage todo lists in Rust
 
-use std::env;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufReader, Write};
 use chrono::{DateTime, Utc, Duration, NaiveDate, Local};
 use std::collections::BTreeMap;
+use serde::{Serialize, Deserialize};
+use clap::{Parser, Subcommand};
 
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Clone, Copy, Serialize, Deserialize)]
 enum TaskStatus {
     Pending,
     Completed,
@@ -21,21 +22,23 @@ impl std::fmt::Display for TaskStatus {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct Task {
     description: String,
     status: TaskStatus,
     created_at: DateTime<Utc>,
     completed_at: Option<DateTime<Utc>>,
+    labels: Vec<String>,
 }
 
 impl Task {
-    fn new(description: String) -> Self {
+    fn new(description: String, labels: Vec<String>) -> Self {
         Task {
             description,
             status: TaskStatus::Pending,
             created_at: Utc::now(),
             completed_at: None,
+            labels,
         }
     }
 
@@ -48,47 +51,10 @@ impl Task {
     }
 }
 
-fn parse_task(line: &str) -> Option<Task> {
-    let parts: Vec<&str> = line.splitn(4, ',').collect();
-    if parts.len() < 3 {
-        return None;
-    }
-
-    let status = match parts[0].trim() {
-        "[ ]" => TaskStatus::Pending,
-        "[x]" => TaskStatus::Completed,
-        _ => return None,
-    };
-
-    let description = parts[1].trim().to_string();
-    let created_at = DateTime::parse_from_rfc3339(parts[2].trim()).ok()?.with_timezone(&Utc);
-
-    let completed_at = if status == TaskStatus::Completed && parts.len() > 3 {
-        DateTime::parse_from_rfc3339(parts[3].trim()).ok().map(|dt| dt.with_timezone(&Utc))
-    } else {
-        None
-    };
-
-    Some(Task {
-        description,
-        status,
-        created_at,
-        completed_at,
-    })
-}
-
 fn load_tasks() -> io::Result<Vec<Task>> {
-    let file = File::open("tasks.csv")?;
+    let file = File::open("tasks.json")?;
     let reader = BufReader::new(file);
-    let mut tasks = Vec::new();
-
-    for line in reader.lines() {
-        let line = line?;
-        if let Some(task) = parse_task(&line) {
-            tasks.push(task);
-        }
-    }
-
+    let tasks: Vec<Task> = serde_json::from_reader(reader)?;
     Ok(tasks)
 }
 
@@ -97,135 +63,63 @@ fn save_tasks(tasks: &Vec<Task>) -> io::Result<()> {
         .write(true)
         .truncate(true)
         .create(true)
-        .open("tasks.csv")?;
-
-    for task in tasks {
-        let line = if let Some(completed_at) = task.completed_at {
-            format!("{},{},{},{}\n", task.status, task.description, task.created_at.to_rfc3339(), completed_at.to_rfc3339())
-        } else {
-            format!("{},{},{}\n", task.status, task.description, task.created_at.to_rfc3339())
-        };
-        file.write_all(line.as_bytes())?;
-    }
+        .open("tasks.json")?;
+    
+    let json_string = serde_json::to_string_pretty(tasks)?;
+    file.write_all(json_string.as_bytes())?;
 
     Ok(())
 }
 
-fn main() {
-    let args: Vec<String> = env::args().collect();
-    let mut tasks = match load_tasks() {
-        Ok(loaded_tasks) => loaded_tasks,
-        Err(e) => {
-            eprintln!(
-                "No se pudo cargar el archivo de tareas. Creando una nueva lista. Error: {}",
-                e
-            );
-            Vec::new()
-        }
-    };
-
-    let mut command: Option<&str> = None;
-    let mut command_args: Vec<&str> = Vec::new();
-    let mut history_duration = Duration::days(1);
-
-    for arg in args.iter().skip(1) {
-        if let Some(number_part) = arg.get(..arg.len() - 1) {
-            if let Ok(num) = number_part.parse::<i64>() {
-                let unit_char = arg.chars().last().unwrap_or('d');
-                match unit_char {
-                    'd' => history_duration = Duration::days(num),
-                    'w' => history_duration = Duration::weeks(num),
-                    'm' => history_duration = Duration::days(num * 30),
-                    _ => {
-                        command_args.push(arg.as_str());
-                    }
-                }
-            } else {
-                command_args.push(arg.as_str());
-            }
-        } else {
-            match arg.as_str() {
-                "add" | "done" | "delete" | "rm" => {
-                    command = Some(arg.as_str());
-                }
-                _ => {
-                    command_args.push(arg.as_str());
-                }
-            }
-        }
-    }
-
-    match command {
-        Some("add") => {
-            if command_args.len() > 0 {
-                let new_task_description = command_args.join(" ");
-                let new_task = Task::new(new_task_description);
-                tasks.push(new_task);
-                if let Err(e) = save_tasks(&tasks) {
-                    eprintln!("Error al guardar la tarea: {}", e);
-                }
-            } else {
-                println!("Uso: add <descripción de la tarea>");
-            }
-        }
-        Some("done") => {
-            if command_args.len() > 0 {
-                if let Ok(task_index) = command_args[0].parse::<usize>() {
-                    if task_index > 0 && task_index <= tasks.len() {
-                        if let Some(task) = tasks.get_mut(task_index - 1) {
-                            task.status = TaskStatus::Completed;
-                            task.completed_at = Some(Utc::now());
-                            if let Err(e) = save_tasks(&tasks) {
-                                eprintln!("Error al guardar la tarea: {}", e);
-                            }
-                        }
-                    } else {
-                        eprintln!("Error: El índice debe ser un número entre 1 y {}.", tasks.len());
-                    }
-                } else {
-                    eprintln!("Error: Por favor, introduce un número válido para la tarea.");
-                }
-            } else {
-                println!("Uso: done <número de la tarea>");
-            }
-        }
-        Some("delete") | Some("rm") => {
-            if command_args.len() > 0 {
-                if let Ok(task_index) = command_args[0].parse::<usize>() {
-                    if task_index > 0 && task_index <= tasks.len() {
-                        tasks.remove(task_index - 1);
-                        println!("Tarea {} eliminada.", task_index);
-                        if let Err(e) = save_tasks(&tasks) {
-                            eprintln!("Error al guardar las tareas: {}", e);
-                        }
-                    } else {
-                        eprintln!("Error: El índice debe ser un número entre 1 y {}.", tasks.len());
-                    }
-                } else {
-                    eprintln!("Error: Por favor, introduce un número válido para la tarea.");
-                }
-            } else {
-                println!("Uso: delete <número de la tarea>");
-            }
-        }
-        _ => {
-            display_tasks(&tasks, history_duration);
-        }
-    }
-}
-
-fn display_tasks(tasks: &Vec<Task>, history_duration: Duration) {
+fn display_tasks(tasks: &Vec<Task>, history_duration: Duration, filter_label: Option<&str>) {
     println!("Tareas Pendientes:");
     let local_timezone = Local::now().timezone();
+
+    let mut pending_tasks: Vec<&Task> = tasks
+        .iter()
+        .filter(|task| task.status == TaskStatus::Pending)
+        .filter(|task| {
+            if let Some(label) = filter_label {
+                task.labels.iter().any(|l| l == label)
+            } else {
+                true
+            }
+        })
+        .collect();
+
+    let priority_order = ["p-alta", "p-media", "p-baja"];
+
+    pending_tasks.sort_by(|a, b| {
+        let get_priority_index = |task: &&Task| -> usize {
+            if let Some(label) = task.labels.iter().find(|l| priority_order.contains(&l.as_str())) {
+                priority_order.iter().position(|&p| p == label.as_str()).unwrap_or(99)
+            } else {
+                priority_order.iter().position(|&p| p == "p-media").unwrap_or(99)
+            }
+        };
+
+        let a_index = get_priority_index(a);
+        let b_index = get_priority_index(b);
+
+        a_index.cmp(&b_index)
+    });
+
     let mut pending_index = 1;
-    for task in tasks.iter().filter(|task| task.status == TaskStatus::Pending) {
+    for task in pending_tasks {
         let local_created_at = task.created_at.with_timezone(&local_timezone);
+        let labels_str = if !task.labels.is_empty() {
+            format!(" [{}]", task.labels.join(", "))
+        } else {
+            String::new()
+        };
+
         println!(
-            "{}. {} {} (Creada: {})",
+            "{}. {} {} (Creada: {}{})",
             pending_index,
             task.status,
             task.description,
-            local_created_at.format("%Y-%m-%d %H:%M").to_string()
+            local_created_at.format("%Y-%m-%d %H:%M").to_string(),
+            labels_str
         );
         pending_index += 1;
     }
@@ -238,7 +132,19 @@ fn display_tasks(tasks: &Vec<Task>, history_duration: Duration) {
 
     let mut completed_tasks_by_date: BTreeMap<NaiveDate, Vec<&Task>> = BTreeMap::new();
     
-    for task in tasks.iter().filter(|task| task.status == TaskStatus::Completed) {
+    let filtered_completed_tasks: Vec<_> = tasks
+        .iter()
+        .filter(|task| task.status == TaskStatus::Completed)
+        .filter(|task| {
+            if let Some(label) = filter_label {
+                task.labels.iter().any(|l| l == label)
+            } else {
+                true
+            }
+        })
+        .collect();
+
+    for task in filtered_completed_tasks {
         if let Some(completed_at) = task.completed_at {
             if completed_at.with_timezone(&Local).date_naive() >= earliest_date_naive {
                 let completed_date = completed_at.with_timezone(&Local).date_naive();
@@ -254,6 +160,11 @@ fn display_tasks(tasks: &Vec<Task>, history_duration: Duration) {
             println!("\nFecha: {}", date);
             let mut completed_index = 1;
             for task in daily_tasks {
+                let labels_str = if !task.labels.is_empty() {
+                    format!(" [{}]", task.labels.join(", "))
+                } else {
+                    String::new()
+                };
                 let duration_str = if let Some(duration) = task.duration() {
                     let total_minutes = duration.num_seconds() / 60;
                     let hours = total_minutes / 60;
@@ -263,9 +174,160 @@ fn display_tasks(tasks: &Vec<Task>, history_duration: Duration) {
                 } else {
                     "".to_string()
                 };
-                println!("{}. {} {}{}", completed_index, task.status, task.description, duration_str);
+                println!("{}. {} {}{}{}", completed_index, task.status, task.description, labels_str, duration_str);
                 completed_index += 1;
             }
+        }
+    }
+}
+
+// ---------------------------
+// CLAP
+// ---------------------------
+
+#[derive(Parser, Debug)]
+#[command(author, version, about, long_about = None)]
+struct Cli {
+    #[arg(short, long, help = "Muestra solo las tareas que tienen una etiqueta específica.")]
+    filter: Option<String>,
+    #[arg(short, long, help = "Filtra las tareas completadas por duración (días, semanas, meses). Ejemplo: '7d'")]
+    duration: Option<String>,
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Agrega una nueva tarea.
+    Add {
+        #[arg(help = "Descripción de la tarea.")]
+        description: Vec<String>,
+        #[arg(short, long, help = "Asigna una o más etiquetas a la tarea.")]
+        label: Vec<String>,
+    },
+    /// Marca una tarea pendiente como completada.
+    Done {
+        #[arg(help = "Número de la tarea a completar.")]
+        number: usize,
+    },
+    /// Elimina una tarea de la lista. (CUIDADO: no se puede deshacer)
+    Delete {
+        #[arg(help = "Número de la tarea a eliminar.")]
+        number: usize,
+    },
+    /// Elimina una tarea de la lista. (CUIDADO: no se puede deshacer)
+    Rm {
+        #[arg(help = "Número de la tarea a eliminar.")]
+        number: usize,
+    },
+    /// Establece la prioridad de una tarea pendiente. Prioridades: alta, media, baja.
+    SetPriority {
+        #[arg(help = "Número de la tarea a modificar.")]
+        number: usize,
+        #[arg(help = "La nueva prioridad para la tarea (alta, media, baja).")]
+        priority: String,
+    },
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let mut tasks = match load_tasks() {
+        Ok(loaded_tasks) => loaded_tasks,
+        Err(e) => {
+            eprintln!(
+                "No se pudo cargar el archivo de tareas. Creando una nueva lista. Error: {}",
+                e
+            );
+            Vec::new()
+        }
+    };
+    
+    let history_duration = if let Some(d) = &cli.duration {
+        if let Ok(num) = d[..d.len()-1].parse::<i64>() {
+            let unit_char = d.chars().last().unwrap_or('d');
+            match unit_char {
+                'd' => Duration::days(num),
+                'w' => Duration::weeks(num),
+                'm' => Duration::days(num * 30),
+                _ => {
+                    eprintln!("Error: Unidad de duración no válida. Use 'd', 'w', o 'm'.");
+                    Duration::days(1)
+                }
+            }
+        } else {
+            eprintln!("Error: Formato de duración no válido. Use un número seguido de 'd', 'w', o 'm'.");
+            Duration::days(1)
+        }
+    } else {
+        Duration::days(1)
+    };
+
+    let filter_label = cli.filter.as_deref();
+
+    match &cli.command {
+        Some(Commands::Add { description, label }) => {
+            let new_task_description = description.join(" ");
+            let new_task = Task::new(new_task_description, label.clone());
+            tasks.push(new_task);
+            if let Err(e) = save_tasks(&tasks) {
+                eprintln!("Error al guardar la tarea: {}", e);
+            }
+        }
+        Some(Commands::Done { number }) => {
+            let pending_tasks: Vec<_> = tasks.iter().filter(|t| t.status == TaskStatus::Pending).collect();
+            if *number > 0 && *number <= pending_tasks.len() {
+                let original_index = tasks.iter().position(|t| t == pending_tasks[*number - 1]).unwrap();
+                if let Some(task) = tasks.get_mut(original_index) {
+                    task.status = TaskStatus::Completed;
+                    task.completed_at = Some(Utc::now());
+                    if let Err(e) = save_tasks(&tasks) {
+                        eprintln!("Error al guardar la tarea: {}", e);
+                    }
+                }
+            } else {
+                eprintln!("Error: El índice debe ser un número entre 1 y {}.", pending_tasks.len());
+            }
+        }
+        Some(Commands::Delete { number }) | Some(Commands::Rm { number }) => {
+            if *number > 0 && *number <= tasks.len() {
+                tasks.remove(*number - 1);
+                println!("Tarea {} eliminada.", number);
+                if let Err(e) = save_tasks(&tasks) {
+                    eprintln!("Error al guardar las tareas: {}", e);
+                }
+            } else {
+                eprintln!("Error: El índice debe ser un número entre 1 y {}.", tasks.len());
+            }
+        }
+        Some(Commands::SetPriority { number, priority }) => {
+            let pending_tasks: Vec<_> = tasks.iter().filter(|t| t.status == TaskStatus::Pending).collect();
+            if *number > 0 && *number <= pending_tasks.len() {
+                let original_index = tasks.iter().position(|t| t == pending_tasks[*number - 1]).unwrap();
+                
+                let priority_label = match priority.as_str() {
+                    "alta" => "p-alta".to_string(),
+                    "media" => "p-media".to_string(),
+                    "baja" => "p-baja".to_string(),
+                    _ => {
+                        eprintln!("Error: Prioridad no válida. Las opciones son: alta, media, baja.");
+                        return;
+                    }
+                };
+
+                if let Some(task) = tasks.get_mut(original_index) {
+                    task.labels.retain(|l| !l.starts_with("p-"));
+                    task.labels.push(priority_label);
+                    println!("Prioridad de la tarea {} actualizada a: {}", number, priority);
+                    if let Err(e) = save_tasks(&tasks) {
+                        eprintln!("Error al guardar la tarea: {}", e);
+                    }
+                }
+            } else {
+                eprintln!("Error: El índice debe ser un número entre 1 y {}.", pending_tasks.len());
+            }
+        }
+        None => {
+            display_tasks(&tasks, history_duration, filter_label);
         }
     }
 }
