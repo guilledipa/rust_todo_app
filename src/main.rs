@@ -1,13 +1,22 @@
 // Manage todo lists in Rust
 
 use std::env;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum TaskStatus {
     Pending,
     Completed,
+}
+
+impl std::fmt::Display for TaskStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            TaskStatus::Pending => write!(f, "[ ]"),
+            TaskStatus::Completed => write!(f, "[x]"),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -23,46 +32,39 @@ impl Task {
             status: TaskStatus::Pending,
         }
     }
-
-    fn complete(&mut self) {
-        self.status = TaskStatus::Completed;
-    }
 }
 
-// Nueva función para cargar las tareas desde un archivo.
 fn load_tasks() -> io::Result<Vec<Task>> {
-    // Intentamos abrir el archivo "tasks.txt".
-    // El método 'open' devuelve un 'Result' que puede ser 'Ok' o 'Err'.
-    // El operador '?' es un atajo para el manejo de errores.
-    // Si 'open' falla, '?' devuelve el error inmediatamente.
     let file = File::open("tasks.txt")?;
-
     let reader = BufReader::new(file);
     let mut tasks = Vec::new();
 
-    // Iteramos sobre las líneas del archivo.
     for line in reader.lines() {
-        // 'line' también es un 'Result'.
-        let description = line?;
-        // Creamos una nueva tarea y la añadimos al vector.
-        tasks.push(Task::new(description));
+        let line = line?;
+        let status = if line.starts_with("[x] ") {
+            TaskStatus::Completed
+        } else {
+            TaskStatus::Pending
+        };
+
+        let description = line[4..].to_string();
+
+        tasks.push(Task { description, status });
     }
 
     Ok(tasks)
 }
 
-
-// Nueva función para guardar las tareas en un archivo.
 fn save_tasks(tasks: &Vec<Task>) -> io::Result<()> {
-    // Abrimos el archivo en modo de escritura, truncando el contenido anterior.
-    let mut file = File::create("tasks.txt")?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .create(true)
+        .open("tasks.txt")?;
 
-    // Iteramos sobre las tareas.
     for task in tasks {
-        // Escribimos la descripción de la tarea seguida de un salto de línea.
-        // 'write_all' también devuelve un 'Result'.
-        file.write_all(task.description.as_bytes())?;
-        file.write_all(b"\n")?;
+        let line = format!("{} {}\n", task.status, task.description);
+        file.write_all(line.as_bytes())?;
     }
 
     Ok(())
@@ -70,27 +72,99 @@ fn save_tasks(tasks: &Vec<Task>) -> io::Result<()> {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-
     let mut tasks = match load_tasks() {
         Ok(loaded_tasks) => loaded_tasks,
         Err(e) => {
-            eprintln!("No se pudo cargar el archivo de tareas. Creando una nueva lista. Error: {}", e);
+            eprintln!(
+                "No se pudo cargar el archivo de tareas. Creando una nueva lista. Error: {}",
+                e
+            );
             Vec::new()
         }
     };
 
     if args.len() > 1 {
-        let new_task_description = args[1..].join(" ");
-        let new_task = Task::new(new_task_description);
-        tasks.push(new_task);
+        let command = &args[1];
 
-        if let Err(e) = save_tasks(&tasks) {
-            eprintln!("Error al guardar las tareas: {}", e);
+        match command.as_str() {
+            "add" => {
+                if args.len() > 2 {
+                    let new_task_description = args[2..].join(" ");
+                    let new_task = Task::new(new_task_description);
+                    tasks.push(new_task);
+                    if let Err(e) = save_tasks(&tasks) {
+                        eprintln!("Error al guardar la tarea: {}", e);
+                    }
+                } else {
+                    println!("Uso: add <descripción de la tarea>");
+                }
+            }
+            "done" => {
+                if args.len() > 2 {
+                    if let Ok(task_index) = args[2].parse::<usize>() {
+                        if task_index > 0 && task_index <= tasks.len() {
+                            if let Some(task) = tasks.get_mut(task_index - 1) {
+                                task.status = TaskStatus::Completed;
+                                if let Err(e) = save_tasks(&tasks) {
+                                    eprintln!("Error al guardar la tarea: {}", e);
+                                }
+                            }
+                        } else {
+                            eprintln!(
+                                "Error: El índice debe ser un número entre 1 y {}.",
+                                tasks.len()
+                            );
+                        }
+                    } else {
+                        eprintln!("Error: Por favor, introduce un número válido para la tarea.");
+                    }
+                } else {
+                    println!("Uso: done <número de la tarea>");
+                }
+            }
+            "delete" | "rm" => {
+                if args.len() > 2 {
+                    if let Ok(task_index) = args[2].parse::<usize>() {
+                        if task_index > 0 && task_index <= tasks.len() {
+                            tasks.remove(task_index - 1);
+                            println!("Tarea {} eliminada.", task_index);
+                            if let Err(e) = save_tasks(&tasks) {
+                                eprintln!("Error al guardar las tareas: {}", e);
+                            }
+                        } else {
+                            eprintln!(
+                                "Error: El índice debe ser un número entre 1 y {}.",
+                                tasks.len()
+                            );
+                        }
+                    } else {
+                        eprintln!("Error: Por favor, introduce un número válido para la tarea.");
+                    }
+                } else {
+                    println!("Uso: delete <número de la tarea>");
+                }
+            }
+            _ => {
+                eprintln!(
+                    "Comando desconocido. Comandos disponibles: add, done, delete, rm"
+                );
+            }
         }
     } else {
-        println!("Lista de Tareas:");
-        for (index, task) in tasks.iter().enumerate() {
-            println!("{}. {:?}", index + 1, task);
+        println!("Tareas Pendientes:");
+        let mut pending_index = 1;
+        for task in tasks.iter().filter(|task| task.status == TaskStatus::Pending) {
+            println!("{}. {} {}", pending_index, task.status, task.description);
+            pending_index += 1;
+        }
+
+        println!("\n---");
+
+        println!("Tareas Completadas:");
+        let mut completed_index = 1;
+        for task in tasks.iter().filter(|task| task.status == TaskStatus::Completed) {
+            println!("{}. {} {}", completed_index, task.status, task.description);
+            completed_index += 1;
         }
     }
 }
