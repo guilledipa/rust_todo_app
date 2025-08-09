@@ -32,7 +32,7 @@ impl Task {
 // Nueva función para cargar las tareas desde un archivo.
 fn load_tasks() -> io::Result<Vec<Task>> {
     // Intentamos abrir el archivo "tasks.txt".
-    // El metodo 'open' devuelve un 'Result' que puede ser 'Ok' o 'Err'.
+    // El método 'open' devuelve un 'Result' que puede ser 'Ok' o 'Err'.
     // El operador '?' es un atajo para el manejo de errores.
     // Si 'open' falla, '?' devuelve el error inmediatamente.
     let file = File::open("tasks.txt")?;
