@@ -1,3 +1,0 @@
-[ ] todo 2
-[x] todo 3
-[ ] todo 4
